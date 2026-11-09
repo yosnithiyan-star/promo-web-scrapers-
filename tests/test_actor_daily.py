@@ -36,6 +36,7 @@ class _FakeActor:
         self.fail_called = None
         self.exit_called = None
         self.status_messages = []
+        self.kv = {}
 
         class _Log:
             def __init__(self, out):
@@ -56,6 +57,12 @@ class _FakeActor:
 
     async def push_data(self, data):
         self.default.extend(data)
+
+    async def get_value(self, key, default_value=None):
+        return self.kv.get(key, default_value)
+
+    async def set_value(self, key, value):
+        self.kv[key] = value
 
     async def open_dataset(self, name=None):
         dataset = self.opened.setdefault(name, _FakeDataset(name))
@@ -221,3 +228,33 @@ def test_bad_max_items_guarded(actor_main, monkeypatch):
     warnings = [msg for lvl, msg in fake.status_messages if lvl == "warning"]
     assert any("Invalid maxItems" in msg for msg in warnings)
 
+
+
+def test_progress_saved_after_each_site(actor_main, monkeypatch):
+    fake = _FakeActor({})
+    _run(actor_main, monkeypatch, fake)
+    state = fake.kv[actor_main.RUN_STATE_KEY]
+    assert state["done"] == [s.SITE_NAME for _, s in actor_main.SCRAPERS]
+    assert state["total"] == 6 and state["alerts"] == []
+
+
+def test_restart_after_migration_skips_already_pushed_sites(actor_main, monkeypatch):
+    """A migrated run restarts from the top; finished sites must not be pushed twice."""
+    fake = _FakeActor({"dailyDataset": True})
+    fake.kv[actor_main.RUN_STATE_KEY] = {
+        "done": ["truemoney", "seven_eleven"],
+        "alerts": ["[truemoney] earlier alert"],
+        "total": 2,
+        "dailyDate": "2026-11-09",
+    }
+    _run(actor_main, monkeypatch, fake)
+    pushed = [p["site"] for p in fake.default]
+    assert "truemoney" not in pushed and "seven_eleven" not in pushed
+    assert len(pushed) == 4
+    assert len(fake.opened["promos-2026-11-09"].items) == 4
+    state = fake.kv[actor_main.RUN_STATE_KEY]
+    assert state["total"] == 6
+    # an alert from before the restart still fails the run
+    assert fake.fail_called is not None and "earlier alert" in fake.fail_called[1]
+    statuses = [msg for lvl, msg in fake.status_messages if lvl == "status"]
+    assert any("Done: 6 promos" in s for s in statuses)

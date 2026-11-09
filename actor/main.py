@@ -88,6 +88,13 @@ async def delete_expired_daily_datasets(today) -> None:
             Actor.log.warning(f"Daily dataset cleanup failed for {name}: {exc}")
 
 
+# Apify can migrate a run to another server mid-run; the Actor then restarts
+# from the top while the run's datasets keep what was already pushed. Progress
+# is saved to the run's default key-value store after each site, so a restarted
+# run skips sites it already pushed instead of pushing their promos twice.
+RUN_STATE_KEY = "RUN_STATE"
+
+
 # Any site that hits a structural warning (zero promos, validation drift, or an
 # exception) makes the run exit non-zero so Apify marks it FAILED and the log is
 # inspected, instead of the run "succeeding" silently on empty/broken output.
@@ -163,24 +170,47 @@ async def main() -> None:
             await Actor.exit(status_message="No scrapers enabled in input")
             return
 
+        # Empty on a fresh run; filled in when this run restarted after a migration.
+        state = await Actor.get_value(RUN_STATE_KEY) or {}
+        done = list(state.get("done", []))
+        SITE_ALERTS.extend(state.get("alerts", []))
+        total = int(state.get("total", 0))
+        if done:
+            Actor.log.info(
+                f"Restarted after migration; skipping already-pushed site(s): {', '.join(done)}"
+            )
+
         daily = None
+        daily_date = state.get("dailyDate")
         if actor_input.get("dailyDataset", False):
-            today = datetime.now(THAILAND_TZ).date()
+            # Keep the first start's date so a restart near midnight appends to
+            # the same daily dataset.
+            today = (
+                datetime.fromisoformat(daily_date).date() if daily_date
+                else datetime.now(THAILAND_TZ).date()
+            )
+            daily_date = today.isoformat()
             daily_name = daily_dataset_name(today)
             daily = await Actor.open_dataset(name=daily_name)
             Actor.log.info(f"Also appending to daily dataset {daily_name}")
             await delete_expired_daily_datasets(today)
 
-        total = 0
         n = len(enabled)
         for i, scraper in enumerate(enabled, start=1):
             key = scraper.SITE_NAME
+            if key in done:
+                continue
             await Actor.set_status_message(f"Scraping {key}… ({i}/{n} sites)")
             try:
                 total += await run_scraper(key, scraper, fetch_details, max_items, daily)
             except Exception as exc:  # one bad site must not kill the run
                 Actor.log.error(f"[{key}] EXCEPTION: {exc}")
                 alert(key, f"EXCEPTION: {exc}")
+            done.append(key)
+            await Actor.set_value(RUN_STATE_KEY, {
+                "done": done, "alerts": SITE_ALERTS, "total": total,
+                "dailyDate": daily_date,
+            })
 
         Actor.log.info(f"Done. {n} site(s) scraped, {total} promo(s).")
         await Actor.set_status_message(f"Done: {total} promos across {n} site(s)")

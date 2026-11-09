@@ -43,7 +43,8 @@ _TH_SESSION = requests.Session()
 _TH_SESSION.headers.update(HEADERS)
 _TH_SESSION.proxies = TH_RESIDENTIAL_PROXIES if TH_RESIDENTIAL_PROXIES else {}
 
-# Transient failures worth retrying: connection drops/timeouts (live marketing
+# Transient failures worth retrying: connection drops/timeouts, including a
+# body cut off mid-download ("Response ended prematurely"; live marketing
 # sites routinely hiccup) and rate-limit/server errors. A client error like 404
 # will never succeed on retry, so it is excluded.
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
@@ -51,13 +52,21 @@ _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 # backoff sleep (1s/2s/4s) before each retry.
 _MAX_RETRIES = 3
 _BACKOFF = (1, 2, 4)  # seconds, one per retry
+# ChunkedEncodingError is not a ConnectionError subclass, so it is listed on
+# its own; it is what AEON raised on 2026-11-03 when a page was cut off.
+_RETRYABLE_EXCEPTIONS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
 
 
 def _request_with_retry(method, *args, **kwargs):
     """Run a session request, retrying transient failures with backoff.
 
     Retries up to _MAX_RETRIES times with exponential backoff on
-    ConnectionError, Timeout, and HTTP status in _RETRYABLE_STATUS. A
+    ConnectionError, Timeout, ChunkedEncodingError (body cut off mid-download),
+    and HTTP status in _RETRYABLE_STATUS. A
     non-retryable response (any other status) or a final exhausted retry
     propagates the response/exception so callers see a normal result.
     """
@@ -65,7 +74,7 @@ def _request_with_retry(method, *args, **kwargs):
     for attempt in range(_MAX_RETRIES + 1):
         try:
             resp = method(*args, **kwargs)
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+        except _RETRYABLE_EXCEPTIONS:
             if attempt == _MAX_RETRIES:
                 raise
             time.sleep(_BACKOFF[attempt])

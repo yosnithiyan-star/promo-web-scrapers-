@@ -352,6 +352,23 @@ class TestCommonRetry:
         assert resp.status_code == 404
         assert len(calls) == 1  # never retried
 
+    def test_get_retries_body_cut_off_mid_download(self, monkeypatch):
+        """'Response ended prematurely' (AEON, 2026-11-03) is retried."""
+        import requests
+        import shared.common as common
+        monkeypatch.setattr(common, "_BACKOFF", (0, 0, 0))
+        calls = []
+
+        def cut_off_once(*a, **k):
+            calls.append(1)
+            if len(calls) == 1:
+                raise requests.exceptions.ChunkedEncodingError("Response ended prematurely")
+            return _FakeResp(status=200)
+
+        monkeypatch.setattr(common._SESSION, "get", cut_off_once)
+        assert common.session_get("http://x").status_code == 200
+        assert len(calls) == 2
+
     def test_get_retries_connection_error_then_raises(self, monkeypatch):
         import requests
         import shared.common as common

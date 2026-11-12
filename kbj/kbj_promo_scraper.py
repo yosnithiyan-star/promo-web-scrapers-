@@ -25,10 +25,10 @@ With --details, also fetches each promo's own detail page for:
     KBJ exposes no publish/modify meta, so published_at/modified_at stay None.
 
 The live listing renders its card grid client-side from a POST to the site's
-own web API. The API base URL, bearer token and x-api-key are handed to every
-visitor in the page's RSC flight data, so fetch_data reads them from the page
-on each run (never stored or logged) and pulls the full promo list from the
-API. If that fails it falls back to the few server-rendered highlight promos.
+own /api/web/promotion route, a same-site proxy that has held the API
+credentials server-side since 2026-11-11, so no credentials are needed.
+fetch_data POSTs there for the full promo list; if that fails it falls back to
+the few server-rendered highlight promos in the page's RSC flight data.
 
 Built on shared.PromotionScraper — only the site-specific fetch/extract/build
 logic lives here; dedup, output paths, and the CLI come from the base class.
@@ -77,55 +77,52 @@ DETAIL_CONCURRENCY = 8
 # because the "ตั้งแต่ ..." lead token fails to parse, dropping date_start.
 DATE_PREFIX_RE = re.compile(r"^\s*ตั้งแต่\s*")
 
+# The browser's own promo-list request goes to this same-site proxy route.
+API_URL = "https://www.kbjcapital.co.th/api/web/promotion"
 API_PAGE_LIMIT = 100
 API_MAX_PAGES = 20
 
 
+def _decode_flight_chunk(chunk: str) -> str:
+    """Decode one flight chunk, which is the body of a JS string literal."""
+    try:
+        return json.loads(f'"{chunk}"')
+    except ValueError:
+        # Not valid JSON string escapes; unescape just quotes and newlines.
+        return chunk.replace('\\"', '"').replace('\\n', '\n')
+
+
 def _flight_text(html: str) -> str:
-    """Join the page's self.__next_f RSC flight chunks into one unescaped string."""
+    """Join the page's self.__next_f RSC flight chunks into one decoded string.
+
+    Each chunk is fully JSON-decoded, so an escaped "\\n" inside the data stays
+    a valid JSON escape for extract_highlight_promos. Plain find-and-replace
+    unescaping broke on KBJ's Suki Teenoi promo title on 2026-11-11.
+    """
     flight = re.findall(r'self\.__next_f\.push\(\[1,"(.*?)"\]\)', html, re.S)
-    return "".join(flight).replace('\\"', '"').replace('\\n', '\n')
+    return "".join(_decode_flight_chunk(chunk) for chunk in flight)
 
 
-def extract_api_config(html: str) -> dict | None:
-    """Return {apiUrl, apiBearer, apiKey} from the page's flight data, or None."""
-    joined = _flight_text(html)
-    config = {}
-    for key in ("apiUrl", "apiBearer", "apiKey"):
-        m = re.search(rf'"{key}":"([^"]+)"', joined)
-        if not m:
-            return None
-        config[key] = m.group(1)
-    return config
+def fetch_api_promos() -> tuple[list[dict], str | None]:
+    """Fetch the full promo list from the site's own /api/web/promotion route.
 
-
-def fetch_api_promos(html: str) -> tuple[list[dict], str | None]:
-    """Fetch the full promo list from the site's web API.
-
-    Mirrors the browser's own request (POST {apiUrl}/promotion, paged), using
-    the credentials the page hands to every visitor. Pages until `total` items
+    Mirrors the browser's own request (POST, paged). Pages until `total` items
     are collected. Never raises: returns (items, problem), where problem is None
     on a clean fetch or a short reason to log. Reasons are fixed labels plus at
-    most an exception type name, because exception text and response bodies can
-    echo the request URL or headers, which carry the credentials.
+    most an exception type name, so response bodies never reach the log.
     """
-    config = extract_api_config(html)
-    if config is None:
-        return [], "config not found on page"
     headers = {
-        "authorization": f"Bearer {config['apiBearer']}",
-        "x-api-key": config["apiKey"],
         "origin": "https://www.kbjcapital.co.th",
-        "referer": "https://www.kbjcapital.co.th/",
+        "referer": "https://www.kbjcapital.co.th/promotion",
     }
     items: list[dict] = []
     for page in range(1, API_MAX_PAGES + 1):
         body = {"page": page, "limit": API_PAGE_LIMIT, "tag_ids": [],
                 "sort_by": "display_date_start", "sort_order": "desc"}
         try:
-            # Cloudflare 403s every non-Thai IP on this API, proxy pool included.
-            resp = session_post(f"{config['apiUrl']}/promotion", json=body, headers=headers,
-                                thai_ip=True)
+            # The old API gateway 403'd every non-Thai IP. A Thai IP is kept for
+            # this route too: it is proven on Apify and costs ~19 KB a run.
+            resp = session_post(API_URL, json=body, headers=headers, thai_ip=True)
             resp.raise_for_status()
             payload = resp.json()
         except Exception as exc:
@@ -271,7 +268,7 @@ class KbjPromotionScraper(PromotionScraper):
         and recorded in degraded_reason.
         """
         html = _fetch_html(url)
-        api_items, problem = fetch_api_promos(html)
+        api_items, problem = fetch_api_promos()
         self.degraded_reason = None
         if problem and not api_items:
             self.degraded_reason = f"promotion API {problem}; fell back to highlight promos only"

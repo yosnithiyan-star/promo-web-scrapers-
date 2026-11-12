@@ -258,3 +258,14 @@ def test_restart_after_migration_skips_already_pushed_sites(actor_main, monkeypa
     assert fake.fail_called is not None and "earlier alert" in fake.fail_called[1]
     statuses = [msg for lvl, msg in fake.status_messages if lvl == "status"]
     assert any("Done: 6 promos" in s for s in statuses)
+
+
+def test_zero_promos_alert_names_the_scraper_reason(actor_main, monkeypatch):
+    """When an empty site knows why (e.g. KBJ's API fell back), the alert says so."""
+    fake = _FakeActor({})
+    kbj = next(s for _, s in actor_main.SCRAPERS if s.SITE_NAME == "kbj")
+    monkeypatch.setattr(kbj, "degraded_reason", "promotion API config not found on page")
+    _run_with_empty(actor_main, monkeypatch, fake, empty_sites={"kbj"})
+    message = fake.fail_called[1]
+    assert "[kbj] 0 promos scraped — scraper reported: promotion API config not found" in message
+    assert "selectors" not in message

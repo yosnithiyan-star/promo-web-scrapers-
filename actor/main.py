@@ -115,13 +115,15 @@ async def run_scraper(site_key, scraper, fetch_details, max_items=0, daily=None)
 
     # A structure change most often does not throw — the site still loads but
     # the selectors match nothing, so the scrape silently returns zero items.
-    # That is the single biggest silent-failure hole, so flag it hard.
+    # That is the single biggest silent-failure hole, so flag it hard. When the
+    # scraper knows why it came up empty (e.g. KBJ's API fallback), say that.
     if not promos:
-        alert(
-            site_key,
-            "0 promos scraped — likely a site structure change (selectors "
-            "matching nothing); review the site and the scraper.",
+        degraded = getattr(scraper, "degraded_reason", None)
+        cause = (
+            f"scraper reported: {degraded}" if degraded
+            else "likely a site structure change (selectors matching nothing)"
         )
+        alert(site_key, f"0 promos scraped — {cause}; review the site and the scraper.")
         return 0
 
     problems = validate_promos(promos)

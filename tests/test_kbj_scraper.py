@@ -12,8 +12,8 @@ from kbj.kbj_promo_scraper import (
     KbjPromotionScraper,
     fetch_terms,
     extract_highlight_promos,
-    extract_api_config,
     fetch_api_promos,
+    API_URL,
     DEFAULT_URL,
 )
 from urllib.parse import urljoin
@@ -212,7 +212,6 @@ class TestHighlightFallback:
 
 API_FLIGHT_HTML = """
 <html><body>
-  <script>self.__next_f.push([1,"{\\"apiUrl\\":\\"https://api.example.test/web-api\\",\\"apiBearer\\":\\"fake-bearer\\",\\"apiKey\\":\\"fake-key\\"}"])</script>
   <script>self.__next_f.push([1,"\\"highlightPromotion\\":[{\\"id\\":\\"a\\",\\"seo_url\\":\\"jaymart-0-per\\",\\"title\\":\\"ผ่อน Jaymart\\"}]"])</script>
 </body></html>
 """
@@ -249,18 +248,24 @@ class FakeApiResp:
         return self.payload
 
 
-class TestApiConfig:
-    def test_extracts_config_from_flight_data(self):
-        cfg = extract_api_config(API_FLIGHT_HTML)
-        assert cfg == {"apiUrl": "https://api.example.test/web-api",
-                       "apiBearer": "fake-bearer", "apiKey": "fake-key"}
+# A title holding an escaped newline, double-escaped in the page source the way
+# KBJ's live Suki Teenoi promo was on 2026-11-11.
+ESCAPED_TITLE_FLIGHT_HTML = """
+<html><body>
+  <script>self.__next_f.push([1,"\\"highlightPromotion\\":[{\\"id\\":\\"a\\",\\"seo_url\\":\\"sukiteenoi200\\",\\"title\\":\\"Suki \\\\nTeenoi\\"}]"])</script>
+</body></html>
+"""
 
-    def test_none_when_config_missing(self):
-        assert extract_api_config(FLIGHT_HTML) is None
+
+class TestFlightText:
+    def test_highlight_with_escaped_newline_in_title_still_parses(self):
+        promos = extract_highlight_promos(ESCAPED_TITLE_FLIGHT_HTML)
+        assert [p["seo_url"] for p in promos] == ["sukiteenoi200"]
+        assert promos[0]["title"] == "Suki \nTeenoi"
 
 
 class TestFetchApiPromos:
-    def test_posts_with_page_credentials(self, monkeypatch):
+    def test_posts_to_site_route_without_credentials(self, monkeypatch):
         calls = []
 
         def fake_post(url, json=None, headers=None, timeout=20, thai_ip=False):
@@ -268,15 +273,14 @@ class TestFetchApiPromos:
             return FakeApiResp({"data": {"items": API_ITEMS, "total": 2}})
 
         monkeypatch.setattr("kbj.kbj_promo_scraper.session_post", fake_post)
-        items, problem = fetch_api_promos(API_FLIGHT_HTML)
+        items, problem = fetch_api_promos()
         assert problem is None
         assert len(items) == 2
         url, body, headers, thai_ip = calls[0]
-        assert thai_ip is True  # Cloudflare blocks non-Thai IPs
-        assert url == "https://api.example.test/web-api/promotion"
+        assert thai_ip is True
+        assert url == API_URL == "https://www.kbjcapital.co.th/api/web/promotion"
         assert body["page"] == 1
-        assert headers["authorization"] == "Bearer fake-bearer"
-        assert headers["x-api-key"] == "fake-key"
+        assert "authorization" not in headers and "x-api-key" not in headers
 
     def test_pages_until_total_collected(self, monkeypatch):
         pages = {1: [API_ITEMS[0]], 2: [API_ITEMS[1]]}
@@ -285,7 +289,7 @@ class TestFetchApiPromos:
             lambda url, json=None, headers=None, timeout=20, thai_ip=False:
                 FakeApiResp({"data": {"items": pages.get(json["page"], []), "total": 2}}),
         )
-        items, problem = fetch_api_promos(API_FLIGHT_HTML)
+        items, problem = fetch_api_promos()
         assert problem is None
         assert [i["seo_url"] for i in items] == ["specialpromotion-POS", "jpoint100"]
 
@@ -294,13 +298,9 @@ class TestFetchApiPromos:
             "kbj.kbj_promo_scraper.session_post",
             lambda url, json=None, headers=None, timeout=20, thai_ip=False: FakeApiResp({}, status=401),
         )
-        items, problem = fetch_api_promos(API_FLIGHT_HTML)
+        items, problem = fetch_api_promos()
         assert items == []
         assert problem == "request failed (RuntimeError)"
-
-    def test_none_without_config(self):
-        assert fetch_api_promos(FLIGHT_HTML) == ([], "config not found on page")
-
 
 class TestApiPath:
     def data(self):
@@ -349,14 +349,14 @@ class TestApiPath:
 
     def test_fetch_data_returns_html_and_api_items(self, scraper, monkeypatch):
         monkeypatch.setattr("kbj.kbj_promo_scraper._fetch_html", lambda url: API_FLIGHT_HTML)
-        monkeypatch.setattr("kbj.kbj_promo_scraper.fetch_api_promos", lambda html: (API_ITEMS, None))
+        monkeypatch.setattr("kbj.kbj_promo_scraper.fetch_api_promos", lambda: (API_ITEMS, None))
         assert scraper.fetch_data(BASE_URL) == {"html": API_FLIGHT_HTML, "api_items": API_ITEMS}
         assert scraper.degraded_reason is None
 
     def test_fetch_data_records_degraded_reason_on_fallback(self, scraper, monkeypatch):
         monkeypatch.setattr("kbj.kbj_promo_scraper._fetch_html", lambda url: API_FLIGHT_HTML)
         monkeypatch.setattr("kbj.kbj_promo_scraper.fetch_api_promos",
-                            lambda html: ([], "request failed (HTTPError)"))
+                            lambda: ([], "request failed (HTTPError)"))
         scraper.fetch_data(BASE_URL)
         assert scraper.degraded_reason == (
             "promotion API request failed (HTTPError); fell back to highlight promos only")
@@ -364,7 +364,7 @@ class TestApiPath:
     def test_fetch_data_records_degraded_reason_on_partial_list(self, scraper, monkeypatch):
         monkeypatch.setattr("kbj.kbj_promo_scraper._fetch_html", lambda url: API_FLIGHT_HTML)
         monkeypatch.setattr("kbj.kbj_promo_scraper.fetch_api_promos",
-                            lambda html: (API_ITEMS, "hit the 20-page cap; list may be incomplete"))
+                            lambda: (API_ITEMS, "hit the 20-page cap; list may be incomplete"))
         scraper.fetch_data(BASE_URL)
         assert scraper.degraded_reason == "promotion API hit the 20-page cap; list may be incomplete"
 
@@ -386,18 +386,12 @@ class TestApiFallbackWarnings:
         monkeypatch.setattr("kbj.kbj_promo_scraper.fetch_detail_fields", lambda link, today: None)
         return scraper.scrape_promotions()
 
-    def assert_no_credentials(self, err):
-        assert "fake-bearer" not in err
-        assert "fake-key" not in err
-
     def test_empty_list_falls_back_with_warning(self, scraper, monkeypatch, capsys):
         promos = self.scrape(scraper, monkeypatch,
                              fake_post_returning(lambda page: {"data": {"items": [], "total": 0}}))
         err = capsys.readouterr().err
         assert [p["link"] for p in promos] == [urljoin(BASE_URL, "/promotion/jaymart-0-per")]
         assert "[kbj] promotion API returned no promos; falling back to highlight promos only" in err
-        self.assert_no_credentials(err)
-
     @pytest.mark.parametrize("payload", [
         ["not", "a", "dict"],
         {"data": ["not", "a", "dict"]},
@@ -408,8 +402,6 @@ class TestApiFallbackWarnings:
         err = capsys.readouterr().err
         assert len(promos) == 1
         assert "unexpected response shape; falling back" in err
-        self.assert_no_credentials(err)
-
     def test_non_numeric_total_and_bad_items_are_tolerated(self, scraper, monkeypatch, capsys):
         payload = {"data": {"items": [API_ITEMS[0], "junk", 42], "total": "13"}}
         promos = self.scrape(scraper, monkeypatch, fake_post_returning(lambda page: payload))
@@ -423,8 +415,6 @@ class TestApiFallbackWarnings:
         err = capsys.readouterr().err
         assert len(promos) == 1
         assert "promotion API request failed (RuntimeError); falling back" in err
-        self.assert_no_credentials(err)
-
     def test_page_cap_keeps_partial_list_and_warns(self, scraper, monkeypatch, capsys):
         monkeypatch.setattr("kbj.kbj_promo_scraper.API_MAX_PAGES", 2)
         def page_payload(page):
@@ -435,8 +425,6 @@ class TestApiFallbackWarnings:
         assert [p["link"].rsplit("/", 1)[-1] for p in promos] == ["promo-1", "promo-2"]
         assert "[kbj] promotion API hit the 2-page cap; list may be incomplete" in err
         assert "falling back" not in err
-        self.assert_no_credentials(err)
-
     def test_clean_fetch_writes_nothing_to_stderr(self, scraper, monkeypatch, capsys):
         promos = self.scrape(scraper, monkeypatch, fake_post_returning(
             lambda page: {"data": {"items": API_ITEMS, "total": 2}}))

@@ -17,10 +17,10 @@ folder with a self-contained scraper.
   https://www.aeon.co.th/aeon/promotions/. Output to `aeon/raw/<date>/`.
 - `umayplus/` and `firstchoice/` — two more DOM scrapers on the same base class.
 - `kbj/kbj_promo_scraper.py` — KBJ Capital. The listing grid is rendered
-  client-side, so the scraper reads the site's own web-API credentials from the
-  page's RSC flight data on every run (never stored or logged) and POSTs for
-  the full list; on any failure it falls back to the few server-rendered
-  highlight promos and says why on stderr.
+  client-side, so the scraper POSTs to the site's own `/api/web/promotion`
+  route for the full list (no credentials needed since 2026-11-11); on any
+  failure it falls back to the few server-rendered highlight promos in the
+  page's RSC flight data and says why on stderr.
 - `actor/main.py` — umbrella Apify Actor running all six scrapers. With the
   `dailyDataset` input on, every run also appends to the named dataset
   `promos-YYYY-MM-DD` (Bangkok date at run start); ones older than 30 days are
@@ -47,7 +47,7 @@ python truemoney/truemoney_promo_scraper.py --out path/to/out.json  # override p
 python truemoney/truemoney_promo_scraper.py --details --max-items 3  # quick sample; caps before detail fetches
 ```
 
-Run tests with `python -m pytest tests/ -q` (currently 255 passing).
+Run tests with `python -m pytest tests/ -q` (currently 257 passing).
 
 ## Shared modules (`shared/`)
 

@@ -56,7 +56,7 @@ sites use it differently.
   keyed by `term_detail_N`** (`{"term_detail_1": {...}, "term_detail_2": {...}}`),
   where each value is a **Content block** `{section_title, content, type}` (see
   below). Empty object `{}` when a site exposes no detail (or `--details` is
-  off). Two legacy shapes (plain string; `{label, text}` list) are coerced to
+  off and the site has no stage-1 `short_detail` card text). Two legacy shapes (plain string; `{label, text}` list) are coerced to
   keyed blocks by `shared.output.normalize_terms`.
 - **Content block** — one value of `terms`, `{section_title, content, type}`,
   addressed by its `term_detail_N` key. `content` is clean single-line text

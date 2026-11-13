@@ -432,5 +432,51 @@ class TestApiFallbackWarnings:
         assert capsys.readouterr().err == ""
 
 
+DESC_ITEM = {**API_ITEMS[1], "seo_url": "registerwebapp",
+             "desc": "<p>สมัครผ่านเว็บไซต์&nbsp;ได้แล้ววันนี้*</p><p>อนุมัติปุ๊บ</p>"}
+DESC_TEXT = "สมัครผ่านเว็บไซต์ ได้แล้ววันนี้ อนุมัติปุ๊บ"
+
+
+class TestApiDescription:
+    """The API's short description becomes a stage-1 short_detail terms block."""
+
+    def promo(self, item, fetch_details=False, detail_terms=None):
+        scraper = KbjPromotionScraper()
+        scraper._detail_terms = detail_terms
+        raw = next(iter(scraper.iter_raw_items({"html": "", "api_items": [item]})))
+        return scraper.build_promo(raw, date(2026, 11, 13), fetch_details=fetch_details)
+
+    def test_description_becomes_short_detail_without_details(self):
+        p = self.promo(DESC_ITEM)
+        assert p["terms"] == {"term_detail_1": {
+            "section_title": "สรุปย่อ", "content": DESC_TEXT, "type": "short_detail"}}
+
+    def test_short_detail_comes_before_detail_conditions(self):
+        link = urljoin(BASE_URL, "/promotion/registerwebapp")
+        p = self.promo(DESC_ITEM, fetch_details=True, detail_terms={link: "1. เงื่อนไขการสมัคร"})
+        assert [b["type"] for b in p["terms"].values()] == ["short_detail", "detail"]
+        assert p["terms"]["term_detail_2"]["content"] == "1. เงื่อนไขการสมัคร"
+
+    def test_description_already_in_conditions_is_not_repeated(self):
+        link = urljoin(BASE_URL, "/promotion/registerwebapp")
+        p = self.promo(DESC_ITEM, fetch_details=True,
+                       detail_terms={link: f"{DESC_TEXT} 1. เงื่อนไขการสมัคร"})
+        assert [b["type"] for b in p["terms"].values()] == ["detail"]
+
+    def test_blank_description_adds_nothing(self):
+        p = self.promo({**DESC_ITEM, "desc": "<p>&nbsp;</p>"})
+        assert p["terms"] == {}
+
+    def test_description_kept_when_details_find_no_conditions(self):
+        p = self.promo(DESC_ITEM, fetch_details=True, detail_terms={})
+        assert [b["type"] for b in p["terms"].values()] == ["short_detail"]
+
+    def test_repeat_detected_despite_spaces_added_at_inline_tags(self):
+        item = {**DESC_ITEM, "desc": "<p>ราคา<b>99</b>บาท</p>"}
+        link = urljoin(BASE_URL, "/promotion/registerwebapp")
+        p = self.promo(item, fetch_details=True, detail_terms={link: "ราคา99บาท 1. เงื่อนไข"})
+        assert [b["type"] for b in p["terms"].values()] == ["detail"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

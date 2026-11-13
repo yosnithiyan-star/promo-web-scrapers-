@@ -20,11 +20,13 @@ folder with a self-contained scraper.
   client-side, so the scraper POSTs to the site's own `/api/web/promotion`
   route for the full list (no credentials needed since 2026-11-11); on any
   failure it falls back to the few server-rendered highlight promos in the
-  page's RSC flight data and says why on stderr.
+  page's RSC flight data and says why on stderr. The API's short `desc` becomes
+  a `short_detail` terms block (with or without `--details`).
 - `actor/main.py` — umbrella Apify Actor running all six scrapers. With the
   `dailyDataset` input on, every run also appends to the named dataset
   `promos-YYYY-MM-DD` (Bangkok date at run start); ones older than 30 days are
-  dropped by name.
+  dropped by name. A promo starting over 180 days after the scrape date is
+  logged as `[DATE-WARN]` (likely a site year typo) without failing the run.
 - `datahub/` — the DataHub SeaTunnel job config that reads the day's
   `promos-YYYY-MM-DD` dataset, dedups by `id`, and overwrites that day's Hive
   partition. Its Apify token is a DataHub project variable, never a literal.
@@ -47,7 +49,7 @@ python truemoney/truemoney_promo_scraper.py --out path/to/out.json  # override p
 python truemoney/truemoney_promo_scraper.py --details --max-items 3  # quick sample; caps before detail fetches
 ```
 
-Run tests with `python -m pytest tests/ -q` (currently 257 passing).
+Run tests with `python -m pytest tests/ -q` (currently 265 passing).
 
 ## Shared modules (`shared/`)
 
@@ -107,8 +109,9 @@ Every scraper emits the same fields: `id`, `site`, `post_id`, `category`,
   flattened detail `<table>`). `section_title` is cleaned like `content`. FirstChoice
   additionally splits its detail prose at the h2/h3 headings so each heading +
   body is its own numbered block. `content` is clean single-line text
-  (`clean_terms_text` output), never raw HTML. Empty object `{}` when `--details`
-  is off or a site exposes no detail. Legacy shapes (plain string / `{label, text}`
+  (`clean_terms_text` output), never raw HTML. Without `--details`, `terms` holds
+  only stage-1 `short_detail` card text where a site has it (AEON, FirstChoice,
+  KBJ), else `{}`; it is `{}` when a site exposes no detail. Legacy shapes (plain string / `{label, text}`
   list) are coerced by `shared.output.normalize_terms`.
 - `--details` adds `published_at`/`modified_at`/`terms` and is off by default.
   For 7-Eleven these fields come from the embedded JSON (no extra request);

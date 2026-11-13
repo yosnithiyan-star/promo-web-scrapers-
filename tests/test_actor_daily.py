@@ -245,7 +245,7 @@ def test_restart_after_migration_skips_already_pushed_sites(actor_main, monkeypa
         "done": ["truemoney", "seven_eleven"],
         "alerts": ["[truemoney] earlier alert"],
         "total": 2,
-        "dailyDate": "2026-11-09",
+        "runDate": "2026-11-09",
     }
     _run(actor_main, monkeypatch, fake)
     pushed = [p["site"] for p in fake.default]
@@ -269,3 +269,19 @@ def test_zero_promos_alert_names_the_scraper_reason(actor_main, monkeypatch):
     message = fake.fail_called[1]
     assert "[kbj] 0 promos scraped — scraper reported: promotion API config not found" in message
     assert "selectors" not in message
+
+
+def test_far_future_start_warns_without_failing_the_run(actor_main, monkeypatch):
+    fake = _FakeActor({})
+    monkeypatch.setattr(actor_main, "Actor", fake)
+    for _, scraper in actor_main.SCRAPERS:
+        site = scraper.SITE_NAME
+        promo = _fake_promo(site)
+        if site == "kbj":
+            promo.update(date_start="2099-01-01", date_end="2099-12-31")
+        monkeypatch.setattr(scraper, "scrape_promotions", lambda promo=promo, **kw: [promo])
+    asyncio.run(actor_main.main())
+    warnings = [msg for lvl, msg in fake.status_messages if lvl == "warning"]
+    assert any(msg.startswith("[DATE-WARN] [kbj] kbj_1 starts 2099-01-01") for msg in warnings)
+    assert fake.fail_called is None
+    assert len(fake.default) == 6

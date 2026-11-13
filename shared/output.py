@@ -4,7 +4,7 @@ import csv
 import hashlib
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime
 
 from .common import THAILAND_TZ
 from .detail_fetcher import clean_terms_text
@@ -225,3 +225,34 @@ def save_csv(promos, path):
                             parts.append(x)
                     row[k] = ";".join(str(x) for x in parts)
             writer.writerow(row)
+
+
+# A promo starting more than this many days after the scrape date is implausible
+# for a live marketing page (KBJ's specialpromotion-POS was dated 2570/2027 on
+# 2026-11-13, most likely a year typo). Reported as a warning, never corrected.
+FAR_FUTURE_DAYS = 180
+
+
+def far_future_starts(promos: list[dict], today: date) -> list[str]:
+    """Return one message per promo starting more than FAR_FUTURE_DAYS after today.
+
+    A content-quality warning, not a schema problem: the dates are kept as the
+    site gave them. Promos with no date_start or an unparseable one are skipped
+    (validate_promos reports malformed dates).
+    """
+    messages = []
+    for promo in promos:
+        start = promo.get("date_start") if isinstance(promo, dict) else None
+        try:
+            start_date = date.fromisoformat(start) if start else None
+        except (TypeError, ValueError):
+            continue
+        if start_date is None:
+            continue
+        ahead = (start_date - today).days
+        if ahead > FAR_FUTURE_DAYS:
+            messages.append(
+                f"{promo.get('id')} starts {start}, {ahead} days after the scrape date "
+                f"(ends {promo.get('date_end')}); likely a year typo on the site"
+            )
+    return messages

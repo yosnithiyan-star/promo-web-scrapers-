@@ -142,6 +142,17 @@ def fetch_api_promos() -> tuple[list[dict], str | None]:
     return items, None
 
 
+def _contains_ignoring_spaces(haystack: str | None, needle: str) -> bool:
+    """True when needle appears in haystack once all whitespace is removed.
+
+    Flattening HTML adds spaces at inline tags ("ราคา<b>99</b>" -> "ราคา 99"),
+    so an exact substring check would miss text the detail page repeats.
+    """
+    if not haystack:
+        return False
+    return "".join(needle.split()) in "".join(haystack.split())
+
+
 def api_date(value: str | None) -> date | None:
     """Convert an API UTC timestamp (Bangkok midnight, e.g. 2026-09-10T17:00Z) to a GMT+7 date."""
     if not value:
@@ -346,13 +357,23 @@ class KbjPromotionScraper(PromotionScraper):
 
     def _promo(self, link: str, fetch_details: bool, *, title: str, category: str | None,
                date_range: str, date_start: str | None, date_end: str | None,
-               image: str | None, fallback_terms: str | None = None) -> dict:
-        """Assemble a KBJ promo: the per-kind fields plus what every KBJ promo shares."""
-        terms = []
+               image: str | None, fallback_terms: str | None = None,
+               short_detail: str | None = None) -> dict:
+        """Assemble a KBJ promo: the per-kind fields plus what every KBJ promo shares.
+
+        terms: the API's short description is a stage-1 short_detail block
+        (term_detail_1, present with or without --details, like AEON's card
+        text), skipped when the detail conditions already repeat it; the
+        detail-page conditions follow as a detail block.
+        """
+        detail_text = None
         if fetch_details:
-            terms_text = (self._detail_terms or {}).get(link) or fallback_terms
-            if terms_text:
-                terms.append(content_block(None, terms_text, "detail"))
+            detail_text = (self._detail_terms or {}).get(link) or fallback_terms
+        terms = []
+        if short_detail and not _contains_ignoring_spaces(detail_text, short_detail):
+            terms.append(content_block("สรุปย่อ", short_detail, "short_detail"))
+        if detail_text:
+            terms.append(content_block(None, detail_text, "detail"))
         return {
             "id": make_site_id(SITE_CODE, None, link),
             "site": SITE_NAME,
@@ -372,8 +393,13 @@ class KbjPromotionScraper(PromotionScraper):
 
     @staticmethod
     def _api_fields(api: dict) -> dict:
-        """Fields from one web-API item (title, Bangkok dates, first tag, thumbnail)."""
+        """Fields from one web-API item (title, Bangkok dates, first tag, thumbnail, desc)."""
         start, end = api_date(api.get("display_date_start")), api_date(api.get("display_date_end"))
+        # `desc` is a short HTML summary, absent on some promos; for promos
+        # with no detail conditions it is the only terms text.
+        desc = api.get("desc")
+        short_detail = (clean_terms_text(BeautifulSoup(desc, "lxml").get_text(" "))
+                        if isinstance(desc, str) and desc.strip() else None)
         tags = [((t.get("promotion_tag") or {}).get("label") or "").strip()
                 for t in api.get("tags") or [] if isinstance(t, dict)]
         tags = [t for t in tags if t]
@@ -385,6 +411,7 @@ class KbjPromotionScraper(PromotionScraper):
             "date_start": start.isoformat() if start else None,
             "date_end": end.isoformat() if end else None,
             "image": urljoin(DEFAULT_URL, thumb) if isinstance(thumb, str) and thumb else None,
+            "short_detail": short_detail,
         }
 
     @staticmethod

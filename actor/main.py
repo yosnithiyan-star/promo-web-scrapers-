@@ -27,7 +27,7 @@ from apify import Actor
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from shared.common import THAILAND_TZ  # noqa: E402
-from shared.output import validate_promos  # noqa: E402
+from shared.output import far_future_starts, validate_promos  # noqa: E402
 
 from aeon.aeon_promo_scraper import AeonPromotionScraper  # noqa: E402
 from firstchoice.firstchoice_promo_scraper import FirstChoicePromotionScraper  # noqa: E402
@@ -107,8 +107,11 @@ def alert(site_key: str, message: str) -> None:
     Actor.log.warning(f"[SCRAPE-ALERT] [{site_key}] {message}")
 
 
-async def run_scraper(site_key, scraper, fetch_details, max_items=0, daily=None):
-    """Run one scraper, push its promos, and return how many were pushed."""
+async def run_scraper(site_key, scraper, fetch_details, max_items=0, daily=None, run_date=None):
+    """Run one scraper, push its promos, and return how many were pushed.
+
+    run_date is the run's Bangkok date (see main); it defaults to today.
+    """
     start = time.time()
     promos = scraper.scrape_promotions(fetch_details=fetch_details, max_items=max_items)
     elapsed = time.time() - start
@@ -130,6 +133,11 @@ async def run_scraper(site_key, scraper, fetch_details, max_items=0, daily=None)
     if problems:
         for p in problems:
             alert(site_key, f"Validation drift: {p}")
+
+    # Implausibly far-off start dates are site data-entry slips, not scraper
+    # breakage: log them for follow-up without failing the run.
+    for message in far_future_starts(promos, run_date or datetime.now(THAILAND_TZ).date()):
+        Actor.log.warning(f"[DATE-WARN] [{site_key}] {message}")
 
     # A scraper that fell back to partial data (e.g. KBJ's API blocked) still
     # returns promos, so it must say so explicitly to be caught.
@@ -182,20 +190,20 @@ async def main() -> None:
                 f"Restarted after migration; skipping already-pushed site(s): {', '.join(done)}"
             )
 
+        # The run's Bangkok date, fixed at the first start and kept across a
+        # restart after migration (even one near midnight): it names the daily
+        # dataset and anchors the far-future date check.
+        run_date = (
+            datetime.fromisoformat(state["runDate"]).date() if state.get("runDate")
+            else datetime.now(THAILAND_TZ).date()
+        )
+
         daily = None
-        daily_date = state.get("dailyDate")
         if actor_input.get("dailyDataset", False):
-            # Keep the first start's date so a restart near midnight appends to
-            # the same daily dataset.
-            today = (
-                datetime.fromisoformat(daily_date).date() if daily_date
-                else datetime.now(THAILAND_TZ).date()
-            )
-            daily_date = today.isoformat()
-            daily_name = daily_dataset_name(today)
+            daily_name = daily_dataset_name(run_date)
             daily = await Actor.open_dataset(name=daily_name)
             Actor.log.info(f"Also appending to daily dataset {daily_name}")
-            await delete_expired_daily_datasets(today)
+            await delete_expired_daily_datasets(run_date)
 
         n = len(enabled)
         for i, scraper in enumerate(enabled, start=1):
@@ -204,14 +212,15 @@ async def main() -> None:
                 continue
             await Actor.set_status_message(f"Scraping {key}… ({i}/{n} sites)")
             try:
-                total += await run_scraper(key, scraper, fetch_details, max_items, daily)
+                total += await run_scraper(key, scraper, fetch_details, max_items, daily,
+                                           run_date=run_date)
             except Exception as exc:  # one bad site must not kill the run
                 Actor.log.error(f"[{key}] EXCEPTION: {exc}")
                 alert(key, f"EXCEPTION: {exc}")
             done.append(key)
             await Actor.set_value(RUN_STATE_KEY, {
                 "done": done, "alerts": SITE_ALERTS, "total": total,
-                "dailyDate": daily_date,
+                "runDate": run_date.isoformat(),
             })
 
         Actor.log.info(f"Done. {n} site(s) scraped, {total} promo(s).")

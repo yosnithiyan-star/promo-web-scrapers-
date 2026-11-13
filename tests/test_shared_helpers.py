@@ -423,3 +423,24 @@ class TestCommonRetry:
         monkeypatch.setattr(common, "session_get", fake_get)
         assert common.fetch_html("http://x", thai_ip=True) == "<html></html>"
         assert seen["thai_ip"] is True
+
+
+class TestFarFutureStarts:
+    """Promos starting implausibly far ahead are reported (a warning, not a failure)."""
+
+    def test_flags_only_starts_beyond_the_window(self):
+        from datetime import date, timedelta
+        from shared.output import FAR_FUTURE_DAYS, far_future_starts
+        today = date(2026, 11, 13)
+        edge = (today + timedelta(days=FAR_FUTURE_DAYS)).isoformat()
+        beyond = (today + timedelta(days=FAR_FUTURE_DAYS + 1)).isoformat()
+        promos = [
+            _valid_promo(id="kbj_edge", date_start=edge, date_end=None),
+            _valid_promo(id="kbj_far", date_start=beyond, date_end="2027-11-30"),
+            _valid_promo(id="kbj_none", date_start=None, date_end=None),
+            _valid_promo(id="kbj_bad", date_start="not-a-date", date_end=None),
+        ]
+        messages = far_future_starts(promos, today)
+        assert len(messages) == 1
+        assert messages[0].startswith(f"kbj_far starts {beyond}")
+        assert "ends 2027-11-30" in messages[0]

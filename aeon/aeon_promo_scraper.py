@@ -97,7 +97,10 @@ DETAIL_CONCURRENCY = 8
 
 def fetch_html(url: str) -> str:
     # AEON's pages are larger/slower than the other sites, so allow a longer timeout.
-    return _fetch_html(url, timeout=30)
+    # AEON 403s the Apify datacenter pool (since 2026-12-04), so the listing goes
+    # through a Thai residential IP. Detail pages stay on the datacenter pool
+    # (session_get default): they are many small requests, and residential is billed per GB.
+    return _fetch_html(url, timeout=30, thai_ip=True)
 
 
 def promo_link(package) -> str:

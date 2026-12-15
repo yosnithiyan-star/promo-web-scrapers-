@@ -3,6 +3,7 @@
 import pytest
 from datetime import date
 
+import aeon.aeon_promo_scraper as aeon_mod
 from aeon.aeon_promo_scraper import (
     AeonPromotionScraper,
     build_form_category_map,
@@ -13,6 +14,19 @@ from aeon.aeon_promo_scraper import (
 )
 from bs4 import BeautifulSoup
 from shared.output import post_id_from_link
+
+
+def test_listing_fetch_uses_thai_ip(monkeypatch):
+    # Regression: AEON 403s the Apify datacenter pool, so the listing must use the Thai residential IP.
+    seen = {}
+
+    def fake_fetch(url, timeout=20, thai_ip=False):
+        seen["thai_ip"] = thai_ip
+        return "<html></html>"
+
+    monkeypatch.setattr(aeon_mod, "_fetch_html", fake_fetch)
+    aeon_mod.fetch_html(BASE_URL)
+    assert seen["thai_ip"] is True
 
 BASE_URL = "https://www.aeon.co.th/aeon/promotions/"
 

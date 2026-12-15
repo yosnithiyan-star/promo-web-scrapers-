@@ -87,13 +87,15 @@ def _request_with_retry(method, *args, **kwargs):
         return resp
 
 
-def session_get(url: str, timeout: int = 20, thai_ip: bool = False):
+def session_get(url: str, timeout: int = 20, thai_ip: bool = False, headers: dict | None = None):
     """GET via the shared session, honouring the per-request timeout.
 
     thai_ip=True routes through a Thai residential IP (see TH_RESIDENTIAL_PROXIES).
+    headers, given, are merged over the session's own HEADERS for this request
+    only (e.g. a per-call Authorization header, kept out of the URL/logs).
     """
     session = _TH_SESSION if thai_ip else _SESSION
-    return _request_with_retry(session.get, url, timeout=timeout)
+    return _request_with_retry(session.get, url, timeout=timeout, headers=headers)
 
 
 def session_post(url: str, json=None, headers: dict | None = None, timeout: int = 20,
